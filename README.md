@@ -17,7 +17,46 @@ Production-oriented modular monolith backend for **Tomato Live**, built with **N
   - `support` — Grounded read-only tool-calling (`POST /api/support/ask`) supporting optional OpenAI / Gemini adapters and an offline deterministic rule-based fallback + ops delay classifier.
   - `eval` — Environment-gated `POST /api/eval/actors` test seeding hook.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/SECURITY_THREAT_MODEL.md](docs/SECURITY_THREAT_MODEL.md) for full architecture diagrams and threat analysis.
+See [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/SECURITY_THREAT_MODEL.md](docs/SECURITY_THREAT_MODEL.md) for full architecture diagrams and threat analysis.
+
+---
+
+## Feature Status
+
+| Area | Status | Notes |
+|---|---|---|
+| **M1** Auth, RBAC, Validation & Error Format | Done & Verified | JWT (`customer`, `restaurant`, `rider`, `admin`), Zod schemas, uniform `{error:{code,message,request_id}}` |
+| **M2** Order State Machine & Idempotency | Done & Verified | Strict Option A (`PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED` + `CANCELLED`), `Idempotency-Key` |
+| **M3** Rider Locations & Offline Expiry | Done & Verified | 5s pings, Redis `GEO` + `ZSET` w/ Postgres fallback, monotonic ping guard, 60s offline reaper |
+| **M4** Async Dispatch & Race Safety | Done & Verified | Outbox → BullMQ worker, 30s offer timeout cascade, `0` double assignments, capacity `CHECK` |
+| **M5** Live SSE Tracking & ETA | Done & Verified | `GET /api/orders/:id/track`, Redis Pub/Sub, `Last-Event-ID` replay, heartbeats, dynamic ETA |
+| **M6** Signed Payment Webhook | Done & Verified | Raw-body HMAC-SHA256 `timingSafeEqual`, 300s replay guard, `event_id` deduplication |
+| **M7** Grounded AI Support & Delay Classifier | Done & Verified | Read-only tool layer, deterministic offline fallback + optional OpenAI/Gemini adapters |
+| **G1** Integration & Concurrency Race Tests | Done & Verified | 12/12 Vitest files, 33/33 tests passing inside Docker (covers all 9 race scenarios) |
+| **G2** Load Simulator (100 riders / 200 & 300 orders) | Done & Verified | 100% assigned & delivered, `0` double assignments, `0` capacity violations |
+| **B1–B3** Batching, Surge Scoring & Rate Limiting | Done & Verified | 2-order route compatibility check, zone surge ratio, Redis-backed `429` rate limit |
+| **Status Dashboard (`GET /`)** | Done | Live HTML dashboard for browsers (`/health` + `/api/public/stats`) & JSON index for API clients |
+
+---
+
+## Test Logins & Actor Seeding
+
+No static user passwords are hardcoded in the repository. On evaluation deployments (`ENABLE_EVAL_ENDPOINTS=true`), mint fresh authenticated `customer`, `restaurant`, and `rider` JWT tokens on demand via:
+
+```bash
+curl -X POST https://tomato-live-api-production-5045842a.up.railway.app/api/eval/actors \
+  -H "Content-Type: application/json" \
+  -d '{"riders":3,"restaurants":1,"customers":2,"near":{"lat":26.8467,"lng":80.9462},"rider_capacity":2}'
+```
+
+For webhook signing tests on evaluation deployments, `PAYMENT_WEBHOOK_SECRET` is set to `whsec_aiopen_r2_test`.
+
+---
+
+## AI Usage Log
+
+- **Development assistance:** AI coding assistance (Antigravity) was used for architecture documentation, TypeScript/Fastify module scaffolding, SQL constraint drafting, test suite creation, and debugging Docker/BullMQ/rate-limit issues. All code, migrations, concurrency invariants, and test runs were executed and verified in Docker and on Railway.
+- **Runtime AI (`POST /api/support/ask`):** Zero LLM API keys are committed to the repo. When `OPENAI_API_KEY` or `GEMINI_API_KEY` is unset, the endpoint runs a deterministic rule-based engine over the exact same read-only backend tools; when configured, LLM adapters are strictly tool-grounded and backend ownership is enforced before any tool runs.
 
 ---
 

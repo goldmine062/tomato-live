@@ -17,6 +17,7 @@ import { AppError, formatErrorResponse } from './common/errors';
 import { getConfig } from './config/env';
 import { getPool } from './db/pool';
 import { getRedis } from './db/redis';
+import { registerDashboardRoutes } from './modules/dashboard/routes';
 import { registerDispatchRoutes } from './modules/dispatch/routes';
 import { registerEvalRoutes } from './modules/eval/routes';
 import { registerLocationRoutes } from './modules/locations/routes';
@@ -161,25 +162,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   fastify.get(
-    '/',
-    {
-      schema: {
-        tags: ['System'],
-        summary: 'API root index'
-      }
-    },
-    async (_request, reply) => {
-      return reply.status(200).send({
-        service: 'Tomato Live API',
-        status: 'ok',
-        docs: '/docs',
-        openapi_json: '/docs/json',
-        health: '/health'
-      });
-    }
-  );
-
-  fastify.get(
     '/health',
     {
       schema: {
@@ -220,6 +202,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       });
     });
 
+  registerDashboardRoutes(fastify);
   registerOrderRoutes(fastify, { onOutboxInserted: wakeOutbox });
   registerPaymentRoutes(fastify);
   registerLocationRoutes(fastify);
