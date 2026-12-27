@@ -9,6 +9,7 @@ export function createRedisClient(overrides?: { maxRetriesPerRequest?: number | 
   const maxRetries =
     overrides && 'maxRetriesPerRequest' in overrides ? overrides.maxRetriesPerRequest : 3;
   return new Redis(config.REDIS_URL, {
+    family: 0,
     maxRetriesPerRequest: maxRetries,
     enableReadyCheck: true,
     lazyConnect: false,
