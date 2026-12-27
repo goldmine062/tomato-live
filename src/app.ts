@@ -161,6 +161,25 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   fastify.get(
+    '/',
+    {
+      schema: {
+        tags: ['System'],
+        summary: 'API root index'
+      }
+    },
+    async (_request, reply) => {
+      return reply.status(200).send({
+        service: 'Tomato Live API',
+        status: 'ok',
+        docs: '/docs',
+        openapi_json: '/docs/json',
+        health: '/health'
+      });
+    }
+  );
+
+  fastify.get(
     '/health',
     {
       schema: {
