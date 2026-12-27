@@ -183,28 +183,41 @@ export function registerDashboardRoutes(fastify: FastifyInstance) {
     async (request, reply) => {
       const actor = request.actor!;
       const pool = getPool();
-      const res = await pool.query<{
-        id: string;
-        status: string;
-        total: string;
-        dropoff_lat: number;
-        dropoff_lng: number;
-        dropoff_address: string | null;
-        restaurant_name: string;
-        rest_lat: number;
-        rest_lng: number;
-        created_at: Date;
-      }>(
-        `SELECT o.id, o.status, o.total, o.dropoff_lat, o.dropoff_lng, o.dropoff_address,
-                r.name AS restaurant_name, r.lat AS rest_lat, r.lng AS rest_lng, o.created_at
-         FROM orders o
-         JOIN restaurants r ON r.id = o.restaurant_id
-         WHERE ($1 = 'admin' OR o.rider_id = $2)
-         ORDER BY o.updated_at DESC
-         LIMIT 25`,
-        [actor.role, actor.actor_id]
-      );
+      const [res, riderMeta] = await Promise.all([
+        pool.query<{
+          id: string;
+          status: string;
+          total: string;
+          dropoff_lat: number;
+          dropoff_lng: number;
+          dropoff_address: string | null;
+          restaurant_name: string;
+          rest_lat: number;
+          rest_lng: number;
+          created_at: Date;
+        }>(
+          `SELECT o.id, o.status, o.total, o.dropoff_lat, o.dropoff_lng, o.dropoff_address,
+                  r.name AS restaurant_name, r.lat AS rest_lat, r.lng AS rest_lng, o.created_at
+           FROM orders o
+           JOIN restaurants r ON r.id = o.restaurant_id
+           WHERE ($1 = 'admin' OR o.rider_id = $2)
+           ORDER BY o.updated_at DESC
+           LIMIT 25`,
+          [actor.role, actor.actor_id]
+        ),
+        actor.role === 'rider'
+          ? pool.query<{
+              is_online: boolean;
+              active_deliveries: number;
+              capacity: number;
+            }>('SELECT is_online, active_deliveries, capacity FROM riders WHERE id = $1', [
+              actor.actor_id
+            ])
+          : Promise.resolve({ rows: [] as Array<{ is_online: boolean; active_deliveries: number; capacity: number }> })
+      ]);
+      const rider = riderMeta.rows[0] ?? null;
       return reply.status(200).send({
+        rider,
         orders: res.rows.map((r) => ({
           id: r.id,
           status: r.status,

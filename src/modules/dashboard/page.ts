@@ -545,9 +545,12 @@ export function renderDashboardHtml(): string {
       activeOrderId: null,
       activeOrder: null,
       sseAbort: null,
-      riderPos: { lat: 26.8435, lng: 80.9430, seq: 1 },
+      zoneCenter: { lat: 26.8467, lng: 80.9462 },
+      dropoffCoords: { lat: 26.8550, lng: 80.9550 },
+      riderPos: { lat: 26.8455, lng: 80.9450 },
       autoDriveTimer: null,
-      pollTimer: null
+      pollTimer: null,
+      heartbeatTimer: null
     };
 
     function showToast(msg) {
@@ -557,22 +560,50 @@ export function renderDashboardHtml(): string {
       setTimeout(() => el.classList.remove('show'), 2600);
     }
 
+    function applySessionZone(parsed) {
+      if (parsed.zoneCenter) {
+        state.zoneCenter = parsed.zoneCenter;
+        state.dropoffCoords = {
+          lat: Number((parsed.zoneCenter.lat + 0.0083).toFixed(6)),
+          lng: Number((parsed.zoneCenter.lng + 0.0088).toFixed(6))
+        };
+        state.riderPos = {
+          lat: Number((parsed.zoneCenter.lat - 0.0012).toFixed(6)),
+          lng: Number((parsed.zoneCenter.lng - 0.0012).toFixed(6))
+        };
+      }
+    }
+
+    function displayRestaurantName(raw) {
+      if (!raw || /^Eval Restaurant/i.test(raw)) return 'Royal Lucknow Kitchen';
+      return raw;
+    }
+
     async function ensureSession() {
-      const saved = localStorage.getItem('tomato_live_session_v1');
+      const saved = localStorage.getItem('tomato_live_session_v2');
       if (saved) {
         try {
           const parsed = JSON.parse(saved);
-          // Validate session token is still accepted
           const test = await fetch('/api/customer/orders', {
             headers: { Authorization: 'Bearer ' + parsed.customer.token }
           });
           if (test.ok) {
             state.session = parsed;
+            applySessionZone(parsed);
             document.getElementById('riderName').textContent = 'Arjun Verma (Partner)';
             return parsed;
           }
         } catch (e) {}
       }
+
+      // Give each demo browser session an isolated zone inside the metro area
+      // so concurrent visitors/tests do not steal each other's nearest-rider offers.
+      const offsetLat = (Math.random() - 0.5) * 0.28 + 0.14;
+      const offsetLng = (Math.random() - 0.5) * 0.28 + 0.14;
+      const zoneCenter = {
+        lat: Number((26.8467 + offsetLat).toFixed(6)),
+        lng: Number((80.9462 + offsetLng).toFixed(6))
+      };
 
       const res = await fetch('/api/eval/actors', {
         method: 'POST',
@@ -581,7 +612,7 @@ export function renderDashboardHtml(): string {
           riders: 1,
           restaurants: 1,
           customers: 1,
-          near: REST_COORDS,
+          near: zoneCenter,
           rider_capacity: 2
         })
       });
@@ -590,9 +621,11 @@ export function renderDashboardHtml(): string {
       state.session = {
         customer: data.customers[0],
         restaurant: data.restaurants[0],
-        rider: data.riders[0]
+        rider: data.riders[0],
+        zoneCenter
       };
-      localStorage.setItem('tomato_live_session_v1', JSON.stringify(state.session));
+      applySessionZone(state.session);
+      localStorage.setItem('tomato_live_session_v2', JSON.stringify(state.session));
       document.getElementById('riderName').textContent = 'Arjun Verma (Partner)';
       return state.session;
     }
@@ -678,7 +711,7 @@ export function renderDashboardHtml(): string {
           body: JSON.stringify({
             restaurant_id: s.restaurant.id,
             items,
-            dropoff: { lat: DROP_COORDS.lat, lng: DROP_COORDS.lng, address: addr }
+            dropoff: { lat: state.dropoffCoords.lat, lng: state.dropoffCoords.lng, address: addr }
           })
         });
         const order = await orderRes.json();
@@ -734,12 +767,13 @@ export function renderDashboardHtml(): string {
     }
 
     function updateRiderPin(lat, lng) {
-      const minLat = 26.842, maxLat = 26.858;
-      const minLng = 80.942, maxLng = 80.958;
-      const x = Math.max(40, Math.min(560, 120 + ((lng - REST_COORDS.lng) / (DROP_COORDS.lng - REST_COORDS.lng)) * 360));
-      const y = Math.max(40, Math.min(280, 210 - ((lat - REST_COORDS.lat) / (DROP_COORDS.lat - REST_COORDS.lat)) * 110));
+      const origin = state.zoneCenter || REST_COORDS;
+      const dest = state.dropoffCoords || DROP_COORDS;
+      const dLng = dest.lng - origin.lng || 0.0088;
+      const dLat = dest.lat - origin.lat || 0.0083;
+      const x = Math.max(40, Math.min(560, 120 + ((lng - origin.lng) / dLng) * 360));
+      const y = Math.max(40, Math.min(280, 210 - ((lat - origin.lat) / dLat) * 110));
       document.getElementById('riderMarker').setAttribute('transform', 'translate(' + x.toFixed(1) + ',' + y.toFixed(1) + ')');
-      if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) return;
     }
 
     function updateTrackUi(order, etaSeconds) {
@@ -946,20 +980,22 @@ export function renderDashboardHtml(): string {
 
     async function pingRiderLocation(silent) {
       const s = await ensureSession();
-      state.riderPos.seq += 1;
+      // Omit seq so backend increments monotonically across page refreshes/tabs
       const res = await fetch('/api/riders/' + s.rider.id + '/location', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + s.rider.token },
         body: JSON.stringify({
           lat: Number(state.riderPos.lat.toFixed(6)),
-          lng: Number(state.riderPos.lng.toFixed(6)),
-          seq: state.riderPos.seq
+          lng: Number(state.riderPos.lng.toFixed(6))
         })
       });
       if (res.ok) {
         document.getElementById('riderOnlinePill').textContent = 'ONLINE';
         document.getElementById('riderOnlinePill').className = 'pill pill-PAID';
         if (!silent) showToast('GPS ping sent');
+      } else if (!silent) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error?.message || 'GPS ping failed');
       }
     }
 
@@ -971,12 +1007,20 @@ export function renderDashboardHtml(): string {
       ]);
 
       const offersData = offersRes.ok ? await offersRes.json() : { offers: [] };
-      const ordersData = ordersRes.ok ? await ordersRes.json() : { orders: [] };
+      const ordersData = ordersRes.ok ? await ordersRes.json() : { orders: [], rider: null };
 
       const offers = offersData.offers || [];
       const orders = ordersData.orders || [];
-      const activeCount = orders.filter(o => o.status === 'READY' || o.status === 'PICKED_UP').length;
-      document.getElementById('riderCapPill').textContent = 'Capacity: ' + activeCount + ' / ' + (s.rider.capacity || 2);
+      const riderInfo = ordersData.rider;
+      const activeCount = riderInfo ? riderInfo.active_deliveries : orders.filter(o => o.status === 'READY' || o.status === 'PICKED_UP').length;
+      const cap = riderInfo ? riderInfo.capacity : (s.rider.capacity || 2);
+      document.getElementById('riderCapPill').textContent = 'Capacity: ' + activeCount + ' / ' + cap;
+
+      if (riderInfo) {
+        const onlinePill = document.getElementById('riderOnlinePill');
+        onlinePill.textContent = riderInfo.is_online ? 'ONLINE' : 'OFFLINE';
+        onlinePill.className = 'pill ' + (riderInfo.is_online ? 'pill-PAID' : 'pill-CANCELLED');
+      }
 
       const badge = document.getElementById('riderBadge');
       badge.textContent = String(offers.length);
@@ -1013,7 +1057,7 @@ export function renderDashboardHtml(): string {
             actions = '<span style="font-size:12.5px;color:var(--green);font-weight:700;">Completed ✓</span>';
           }
           return '<div class="ops-card">'
-            + '<div class="ops-top"><div><strong>' + o.restaurant_name + '</strong><div class="ops-id">#' + o.id.slice(0, 8).toUpperCase() + ' · ₹' + o.total + '</div></div>'
+            + '<div class="ops-top"><div><strong>' + displayRestaurantName(o.restaurant_name) + '</strong><div class="ops-id">#' + o.id.slice(0, 8).toUpperCase() + ' · ₹' + o.total + '</div></div>'
             + '<span class="pill pill-' + o.status + '">' + o.status.replace('_', ' ') + '</span></div>'
             + '<div style="font-size:12.5px;color:var(--muted)">Dropoff: ' + (o.dropoff?.address || 'Hazratganj, Lucknow') + '</div>'
             + '<div class="ops-actions">' + actions + '</div>'
@@ -1062,8 +1106,8 @@ export function renderDashboardHtml(): string {
     function startAutoDrive(orderId) {
       if (state.autoDriveTimer) clearInterval(state.autoDriveTimer);
       state.activeOrderId = orderId;
-      state.riderPos.lat = REST_COORDS.lat;
-      state.riderPos.lng = REST_COORDS.lng;
+      state.riderPos.lat = state.zoneCenter.lat;
+      state.riderPos.lng = state.zoneCenter.lng;
       let step = 0;
       const totalSteps = 8;
       showToast('Live GPS drive started — switch to Live Tracking!');
@@ -1071,8 +1115,8 @@ export function renderDashboardHtml(): string {
       state.autoDriveTimer = setInterval(async () => {
         step += 1;
         const t = Math.min(1, step / totalSteps);
-        state.riderPos.lat = REST_COORDS.lat + (DROP_COORDS.lat - REST_COORDS.lat) * t;
-        state.riderPos.lng = REST_COORDS.lng + (DROP_COORDS.lng - REST_COORDS.lng) * t;
+        state.riderPos.lat = state.zoneCenter.lat + (state.dropoffCoords.lat - state.zoneCenter.lat) * t;
+        state.riderPos.lng = state.zoneCenter.lng + (state.dropoffCoords.lng - state.zoneCenter.lng) * t;
         await pingRiderLocation(true);
         if (step >= totalSteps) {
           clearInterval(state.autoDriveTimer);
@@ -1100,10 +1144,19 @@ export function renderDashboardHtml(): string {
       await pingRiderLocation(true);
       await refreshKitchen();
       await refreshRider();
+
+      // Always poll Kitchen & Rider badges so live offer alerts appear on every tab
       state.pollTimer = setInterval(() => {
-        if (document.getElementById('view-kitchen').classList.contains('active')) refreshKitchen();
-        if (document.getElementById('view-rider').classList.contains('active')) refreshRider();
-      }, 3000);
+        refreshKitchen();
+        refreshRider();
+      }, 2500);
+
+      // Keep demo rider online with a 20s GPS heartbeat (avoids 60s silent offline expiry)
+      state.heartbeatTimer = setInterval(() => {
+        if (!state.autoDriveTimer) {
+          pingRiderLocation(true);
+        }
+      }, 20000);
     }
 
     boot().catch(() => {});
