@@ -1,0 +1,167 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tomato}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tomato_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-tomato_live}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tomato} -d ${POSTGRES_DB:-tomato_live}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/db/migrate.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://tomato:tomato_secret@postgres:5432/tomato_live}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET: ${JWT_SECRET:-dev-change-this-jwt-secret-minimum-32-chars}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/server.js"]
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: 3000
+      HOST: 0.0.0.0
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://tomato:tomato_secret@postgres:5432/tomato_live}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET: ${JWT_SECRET:-dev-change-this-jwt-secret-minimum-32-chars}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      WEBHOOK_TOLERANCE_SECONDS: ${WEBHOOK_TOLERANCE_SECONDS:-300}
+      ENABLE_EVAL_ENDPOINTS: ${ENABLE_EVAL_ENDPOINTS:-true}
+      LOCATION_PING_INTERVAL_SECONDS: ${LOCATION_PING_INTERVAL_SECONDS:-5}
+      RIDER_OFFLINE_THRESHOLD_SECONDS: ${RIDER_OFFLINE_THRESHOLD_SECONDS:-60}
+      DISPATCH_SEARCH_RADIUS_METERS: ${DISPATCH_SEARCH_RADIUS_METERS:-5000}
+      DISPATCH_MAX_RADIUS_METERS: ${DISPATCH_MAX_RADIUS_METERS:-15000}
+      DISPATCH_OFFER_TTL_SECONDS: ${DISPATCH_OFFER_TTL_SECONDS:-30}
+      DISPATCH_MAX_ATTEMPTS: ${DISPATCH_MAX_ATTEMPTS:-10}
+      DEFAULT_RIDER_CAPACITY: ${DEFAULT_RIDER_CAPACITY:-2}
+      AVG_RIDER_SPEED_KMH: ${AVG_RIDER_SPEED_KMH:-22}
+      DEFAULT_PREP_TIME_SECONDS: ${DEFAULT_PREP_TIME_SECONDS:-600}
+      ENABLE_BATCHING: ${ENABLE_BATCHING:-true}
+      ENABLE_SURGE_SCORING: ${ENABLE_SURGE_SCORING:-true}
+      RATE_LIMIT_MAX_RPM: ${RATE_LIMIT_MAX_RPM:-2000}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  worker:
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/worker.js"]
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://tomato:tomato_secret@postgres:5432/tomato_live}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET: ${JWT_SECRET:-dev-change-this-jwt-secret-minimum-32-chars}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      ENABLE_EVAL_ENDPOINTS: ${ENABLE_EVAL_ENDPOINTS:-true}
+      RIDER_OFFLINE_THRESHOLD_SECONDS: ${RIDER_OFFLINE_THRESHOLD_SECONDS:-60}
+      DISPATCH_SEARCH_RADIUS_METERS: ${DISPATCH_SEARCH_RADIUS_METERS:-5000}
+      DISPATCH_MAX_RADIUS_METERS: ${DISPATCH_MAX_RADIUS_METERS:-15000}
+      DISPATCH_OFFER_TTL_SECONDS: ${DISPATCH_OFFER_TTL_SECONDS:-30}
+      DISPATCH_MAX_ATTEMPTS: ${DISPATCH_MAX_ATTEMPTS:-10}
+      AVG_RIDER_SPEED_KMH: ${AVG_RIDER_SPEED_KMH:-22}
+      ENABLE_BATCHING: ${ENABLE_BATCHING:-true}
+      ENABLE_SURGE_SCORING: ${ENABLE_SURGE_SCORING:-true}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  tests:
+    profiles: ["test"]
+    build:
+      context: .
+      target: test
+    command: ["sh", "-c", "npm run typecheck && npm run lint && npm test"]
+    environment:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://tomato:tomato_secret@postgres:5432/tomato_live_test
+      REDIS_URL: redis://redis:6379/1
+      JWT_SECRET: test-jwt-secret-minimum-32-characters
+      PAYMENT_WEBHOOK_SECRET: whsec_aiopen_r2_test
+      WEBHOOK_TOLERANCE_SECONDS: 300
+      ENABLE_EVAL_ENDPOINTS: "true"
+      RIDER_OFFLINE_THRESHOLD_SECONDS: 60
+      DISPATCH_OFFER_TTL_SECONDS: 30
+      RATE_LIMIT_MAX_RPM: 2000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  simulator:
+    profiles: ["sim"]
+    build:
+      context: .
+      target: test
+    command: ["npm", "run", "simulator"]
+    environment:
+      SIM_TARGET_URL: http://api:3000
+      DATABASE_URL: ${DATABASE_URL:-postgresql://tomato:tomato_secret@postgres:5432/tomato_live}
+      SIM_RIDERS: ${SIM_RIDERS:-100}
+      SIM_ORDERS: ${SIM_ORDERS:-200}
+      SIM_RESTAURANTS: ${SIM_RESTAURANTS:-15}
+      SIM_CUSTOMERS: ${SIM_CUSTOMERS:-100}
+      SIM_DURATION_SECONDS: ${SIM_DURATION_SECONDS:-90}
+      PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+    depends_on:
+      api:
+        condition: service_healthy
+      worker:
+        condition: service_started
+
+volumes:
+  pgdata:
+  redisdata:
